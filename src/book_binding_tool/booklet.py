@@ -29,25 +29,57 @@ def create_booklet(pdf_bytes: bytes) -> bytes:
     return _write_imposed_pdf(pages, imposed_order)
 
 
-def extract_first_sheet(booklet_pdf_bytes: bytes) -> bytes:
+def extract_sheet(booklet_pdf_bytes: bytes, sheet_num: int = 1) -> bytes:
     """
-    Extract only the first 4 imposed pages (1 sheet, duplex) for test printing.
+    Extract a specific sheet (4 imposed pages) for test printing.
 
     Args:
         booklet_pdf_bytes: Bytes of an already-imposed booklet PDF.
+        sheet_num: 1-based sheet number to extract.
 
     Returns:
-        Bytes of a PDF containing only the first sheet (up to 4 pages).
+        Bytes of a PDF containing only the specified sheet (up to 4 pages).
     """
     reader = PdfReader(io.BytesIO(booklet_pdf_bytes))
     writer = PdfWriter()
 
-    for i in range(min(4, len(reader.pages))):
+    start_idx = (sheet_num - 1) * 4
+    end_idx = min(start_idx + 4, len(reader.pages))
+
+    for i in range(start_idx, end_idx):
         writer.add_page(reader.pages[i])
 
     output = io.BytesIO()
     writer.write(output)
     return output.getvalue()
+
+
+def get_sheet_page_numbers(padded_total: int, sheet_num: int) -> tuple[int, int, int, int]:
+    """
+    Get the original page numbers that appear on a specific sheet.
+
+    Args:
+        padded_total: Total pages after padding (must be divisible by 4).
+        sheet_num: 1-based sheet number.
+
+    Returns:
+        Tuple of (front_left, front_right, back_left, back_right) page numbers (1-indexed).
+    """
+    # Calculate the imposition order for this sheet
+    # Sheet 1: left=0, right=padded_total-1
+    # Sheet 2: left=2, right=padded_total-3
+    # Sheet N: left=2*(N-1), right=padded_total-1-2*(N-1)
+    offset = (sheet_num - 1) * 2
+    left = offset
+    right = padded_total - 1 - offset
+
+    # Convert to 1-indexed page numbers
+    front_left = right + 1      # Last of remaining
+    front_right = left + 1      # First of remaining
+    back_left = left + 2        # Second of remaining
+    back_right = right          # Second-to-last of remaining
+
+    return (front_left, front_right, back_left, back_right)
 
 
 def get_booklet_info(pdf_bytes: bytes) -> dict:

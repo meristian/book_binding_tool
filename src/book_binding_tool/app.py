@@ -2,76 +2,84 @@
 
 import tempfile
 
+import pypdfium2 as pdfium
 import streamlit as st
+from PIL import Image
 
-from book_binding_tool.booklet import create_booklet, extract_first_sheet, get_booklet_info
+from book_binding_tool.booklet import (
+    create_booklet,
+    extract_sheet,
+    get_booklet_info,
+    get_sheet_page_numbers,
+)
 from book_binding_tool.printing import print_pdf
 
+PREVIEW_WIDTH = 150
 
-def render_test_sheet_preview(info: dict):
-    """Render a visual preview of what the first test sheet should look like."""
-    st.subheader("🧾 First Test Sheet Preview")
+
+def render_page_image(pdf_bytes: bytes, page_num: int, total_pages: int) -> Image.Image:
+    """
+    Render a specific page from PDF bytes as a PIL Image.
+
+    Args:
+        pdf_bytes: Raw PDF bytes.
+        page_num: 1-based page number to render.
+        total_pages: Total pages in the original PDF (for detecting blank pages).
+
+    Returns:
+        PIL Image of the rendered page.
+    """
+    if page_num > total_pages:
+        # This is a blank padding page
+        pdf = pdfium.PdfDocument(pdf_bytes)
+        first_page = pdf[0]
+        width, height = first_page.get_size()
+        return Image.new("RGB", (int(width), int(height)), color=(255, 255, 255))
+
+    pdf = pdfium.PdfDocument(pdf_bytes)
+    page = pdf[page_num - 1]  # 0-indexed
+    scale = 2  # Higher scale for better quality
+    bitmap = page.render(scale=scale)
+    return bitmap.to_pil()
+
+
+def render_test_sheet_preview(pdf_bytes: bytes, info: dict, sheet_num: int):
+    """Render a visual preview of what the test sheet should look like."""
+    st.subheader(f"🧾 Test Sheet {sheet_num} Preview")
     st.caption("Verify this matches your printed test sheet before full printing")
 
-    total = info["padded_total"]
-    last_page = total
-    second_last = total - 1
+    total_pages = info["total_pages"]
+    padded_total = info["padded_total"]
+
+    front_left, front_right, back_left, back_right = get_sheet_page_numbers(
+        padded_total, sheet_num
+    )
 
     col1, col2 = st.columns(2)
 
     with col1:
         st.markdown("**Front side** (faces up first)")
-        st.markdown(
-            f"""
-<div style="display: flex; gap: 4px; justify-content: center;">
-    <div style="width: 120px; height: 160px; border: 2px solid #666; border-radius: 4px;
-                display: flex; align-items: center; justify-content: center;
-                background: linear-gradient(135deg, #f5f5f5 0%, #e0e0e0 100%);
-                font-size: 28px; font-weight: bold; color: #333;">
-        {last_page}
-    </div>
-    <div style="width: 120px; height: 160px; border: 2px solid #666; border-radius: 4px;
-                display: flex; align-items: center; justify-content: center;
-                background: linear-gradient(135deg, #f5f5f5 0%, #e0e0e0 100%);
-                font-size: 28px; font-weight: bold; color: #333;">
-        1
-    </div>
-</div>
-""",
-            unsafe_allow_html=True,
-        )
+        img_col1, img_col2 = st.columns(2)
+        with img_col1:
+            img = render_page_image(pdf_bytes, front_left, total_pages)
+            st.image(img, caption=f"Page {front_left}", width=PREVIEW_WIDTH)
+        with img_col2:
+            img = render_page_image(pdf_bytes, front_right, total_pages)
+            st.image(img, caption=f"Page {front_right}", width=PREVIEW_WIDTH)
 
     with col2:
-        st.markdown("**Back side** (flip along long edge)")
-        st.markdown(
-            f"""
-<div style="display: flex; gap: 4px; justify-content: center;">
-    <div style="width: 120px; height: 160px; border: 2px solid #666; border-radius: 4px;
-                display: flex; align-items: center; justify-content: center;
-                background: linear-gradient(135deg, #f5f5f5 0%, #e0e0e0 100%);
-                font-size: 28px; font-weight: bold; color: #333;">
-        2
-    </div>
-    <div style="width: 120px; height: 160px; border: 2px solid #666; border-radius: 4px;
-                display: flex; align-items: center; justify-content: center;
-                background: linear-gradient(135deg, #f5f5f5 0%, #e0e0e0 100%);
-                font-size: 28px; font-weight: bold; color: #333;">
-        {second_last}
-    </div>
-</div>
-""",
-            unsafe_allow_html=True,
-        )
+        st.markdown("**Back side** (flip along short edge)")
+        img_col1, img_col2 = st.columns(2)
+        with img_col1:
+            img = render_page_image(pdf_bytes, back_left, total_pages)
+            st.image(img, caption=f"Page {back_left}", width=PREVIEW_WIDTH)
+        with img_col2:
+            img = render_page_image(pdf_bytes, back_right, total_pages)
+            st.image(img, caption=f"Page {back_right}", width=PREVIEW_WIDTH)
 
-    st.markdown(
-        """
-<div style="text-align: center; margin-top: 16px; padding: 12px;
-            background: #f0f7ff; border-radius: 8px; border: 1px solid #cce0ff;">
-    <strong>When folded:</strong> Page <strong>1</strong> is on the right-hand front cover,
-    page <strong>2</strong> follows inside.
-</div>
-""",
-        unsafe_allow_html=True,
+    st.info(
+        f"**Sheet {sheet_num}:** Front-right is page **{front_right}**, "
+        f"back-left is page **{back_left}**."
     )
 
 
@@ -83,11 +91,11 @@ def render_pdf_info(info: dict):
     st.write(f"**Sheets to print:** {info['num_sheets']}")
 
 
-def handle_print(booklet_bytes: bytes, test_run: bool, pages_per_side: int):
+def handle_print(booklet_bytes: bytes, test_run: bool, sheet_num: int, pages_per_side: int):
     """Handle the print button action."""
     if test_run:
-        st.info("Test-Run enabled: only the *first sheet* will be printed.")
-        sheet_bytes = extract_first_sheet(booklet_bytes)
+        st.info(f"Test-Run enabled: only sheet **{sheet_num}** will be printed.")
+        sheet_bytes = extract_sheet(booklet_bytes, sheet_num)
         pdf_to_print = sheet_bytes
     else:
         st.info("Printing full booklet...")
@@ -109,7 +117,7 @@ def main():
     st.title("📘 PDF Booklet Printer")
 
     uploaded = st.file_uploader("Upload a PDF", type=["pdf"])
-    test_run = st.checkbox("Enable Test-Run (print only the first sheet)")
+    test_run = st.checkbox("Enable Test-Run (print only a single sheet)")
 
     pages_per_side = st.selectbox(
         "Pages per side",
@@ -123,13 +131,25 @@ def main():
         info = get_booklet_info(pdf_bytes)
 
         render_pdf_info(info)
-        render_test_sheet_preview(info)
+
+        # Sheet selector for test runs
+        sheet_num = 1
+        if test_run and info["num_sheets"] > 1:
+            sheet_num = st.number_input(
+                "Sheet to print",
+                min_value=1,
+                max_value=info["num_sheets"],
+                value=1,
+                help="Select which sheet to print for testing",
+            )
+
+        render_test_sheet_preview(pdf_bytes, info, sheet_num)
 
         st.subheader("📘 Booklet Creation")
         booklet_bytes = create_booklet(pdf_bytes)
 
         if st.button("Print Booklet"):
-            handle_print(booklet_bytes, test_run, pages_per_side)
+            handle_print(booklet_bytes, test_run, sheet_num, pages_per_side)
 
 
 if __name__ == "__main__":

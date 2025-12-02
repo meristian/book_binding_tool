@@ -32,7 +32,8 @@ def print_pdf(path: str, pages_per_side: int = 2) -> PrintResult:
     if pages_per_side not in valid_values:
         return PrintResult(
             success=False,
-            message=f"Invalid pages_per_side: {pages_per_side}. Must be one of {sorted(valid_values)}.",
+            message=f"Invalid pages_per_side: {pages_per_side}. "
+            f"Must be one of {sorted(valid_values)}.",
         )
 
     cmd = [
