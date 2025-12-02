@@ -29,6 +29,36 @@ def create_booklet(pdf_bytes: bytes) -> bytes:
     return _write_imposed_pdf(pages, imposed_order)
 
 
+def create_booklets(pdf_bytes: bytes, sheets_per_booklet: int) -> list[bytes]:
+    """
+    Split a PDF into multiple booklets, each with a fixed number of sheets.
+
+    Args:
+        pdf_bytes: Raw bytes of the input PDF.
+        sheets_per_booklet: Number of sheets per booklet (each sheet = 4 pages).
+
+    Returns:
+        List of imposed booklet PDFs as bytes.
+    """
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    total_pages = len(reader.pages)
+    pages_per_booklet = sheets_per_booklet * 4
+
+    booklets = []
+    for start in range(0, total_pages, pages_per_booklet):
+        end = min(start + pages_per_booklet, total_pages)
+        chunk_pages = end - start
+
+        padded_total = _calculate_padded_page_count(chunk_pages)
+        pages = _build_page_list_from_range(reader, start, end, padded_total)
+        imposed_order = _calculate_imposition_order(padded_total)
+
+        booklet_bytes = _write_imposed_pdf(pages, imposed_order)
+        booklets.append(booklet_bytes)
+
+    return booklets
+
+
 def extract_sheet(booklet_pdf_bytes: bytes, sheet_num: int = 1) -> bytes:
     """
     Extract a specific sheet (4 imposed pages) for test printing.
@@ -82,27 +112,74 @@ def get_sheet_page_numbers(padded_total: int, sheet_num: int) -> tuple[int, int,
     return (front_left, front_right, back_left, back_right)
 
 
-def get_booklet_info(pdf_bytes: bytes) -> dict:
+def get_booklet_info(pdf_bytes: bytes, sheets_per_booklet: int | None = None) -> dict:
     """
-    Get information about how the PDF will be converted to a booklet.
+    Get information about how the PDF will be converted to booklet(s).
 
     Args:
         pdf_bytes: Raw bytes of the input PDF.
+        sheets_per_booklet: If provided, splits into multiple booklets.
 
     Returns:
-        Dictionary with total_pages, blanks_added, padded_total, and num_sheets.
+        Dictionary with total_pages, num_booklets, and per-booklet info.
     """
     reader = PdfReader(io.BytesIO(pdf_bytes))
     total_pages = len(reader.pages)
-    padded_total = _calculate_padded_page_count(total_pages)
-    blanks_added = padded_total - total_pages
-    num_sheets = padded_total // 4
+
+    if sheets_per_booklet is None:
+        # Single booklet mode
+        padded_total = _calculate_padded_page_count(total_pages)
+        blanks_added = padded_total - total_pages
+        num_sheets = padded_total // 4
+
+        return {
+            "total_pages": total_pages,
+            "num_booklets": 1,
+            "sheets_per_booklet": num_sheets,
+            "booklets": [
+                {
+                    "booklet_num": 1,
+                    "start_page": 1,
+                    "end_page": total_pages,
+                    "pages_in_booklet": total_pages,
+                    "blanks_added": blanks_added,
+                    "padded_total": padded_total,
+                    "num_sheets": num_sheets,
+                }
+            ],
+        }
+
+    # Multi-booklet mode
+    pages_per_booklet = sheets_per_booklet * 4
+    num_booklets = (total_pages + pages_per_booklet - 1) // pages_per_booklet
+
+    booklets_info = []
+    for i in range(num_booklets):
+        start = i * pages_per_booklet
+        end = min(start + pages_per_booklet, total_pages)
+        chunk_pages = end - start
+
+        padded_total = _calculate_padded_page_count(chunk_pages)
+        blanks_added = padded_total - chunk_pages
+        num_sheets = padded_total // 4
+
+        booklets_info.append(
+            {
+                "booklet_num": i + 1,
+                "start_page": start + 1,  # 1-indexed
+                "end_page": end,
+                "pages_in_booklet": chunk_pages,
+                "blanks_added": blanks_added,
+                "padded_total": padded_total,
+                "num_sheets": num_sheets,
+            }
+        )
 
     return {
         "total_pages": total_pages,
-        "blanks_added": blanks_added,
-        "padded_total": padded_total,
-        "num_sheets": num_sheets,
+        "num_booklets": num_booklets,
+        "sheets_per_booklet": sheets_per_booklet,
+        "booklets": booklets_info,
     }
 
 
@@ -118,6 +195,22 @@ def _build_page_list(reader: PdfReader, total_pages: int, padded_total: int) -> 
     """Build list of pages including blank padding pages."""
     pages = [reader.pages[i] for i in range(total_pages)]
     pad_count = padded_total - total_pages
+
+    if pad_count > 0:
+        blank_page = _create_blank_page(pages[0])
+        for _ in range(pad_count):
+            pages.append(blank_page)
+
+    return pages
+
+
+def _build_page_list_from_range(
+    reader: PdfReader, start: int, end: int, padded_total: int
+) -> list:
+    """Build list of pages from a range, including blank padding pages."""
+    pages = [reader.pages[i] for i in range(start, end)]
+    chunk_pages = end - start
+    pad_count = padded_total - chunk_pages
 
     if pad_count > 0:
         blank_page = _create_blank_page(pages[0])

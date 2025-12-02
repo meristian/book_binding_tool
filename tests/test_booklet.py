@@ -8,6 +8,7 @@ from book_binding_tool.booklet import (
     _calculate_imposition_order,
     _calculate_padded_page_count,
     create_booklet,
+    create_booklets,
     extract_sheet,
     get_booklet_info,
     get_sheet_page_numbers,
@@ -65,33 +66,66 @@ class TestCalculateImpositionOrder:
 class TestGetBookletInfo:
     """Tests for get_booklet_info."""
 
-    def test_4_page_pdf(self, sample_pdf_4_pages):
+    def test_single_booklet_4_pages(self, sample_pdf_4_pages):
         info = get_booklet_info(sample_pdf_4_pages)
         assert info["total_pages"] == 4
-        assert info["blanks_added"] == 0
-        assert info["padded_total"] == 4
-        assert info["num_sheets"] == 1
+        assert info["num_booklets"] == 1
+        assert len(info["booklets"]) == 1
 
-    def test_5_page_pdf(self, sample_pdf_5_pages):
+        booklet = info["booklets"][0]
+        assert booklet["blanks_added"] == 0
+        assert booklet["padded_total"] == 4
+        assert booklet["num_sheets"] == 1
+
+    def test_single_booklet_5_pages(self, sample_pdf_5_pages):
         info = get_booklet_info(sample_pdf_5_pages)
         assert info["total_pages"] == 5
-        assert info["blanks_added"] == 3
-        assert info["padded_total"] == 8
-        assert info["num_sheets"] == 2
+        assert info["num_booklets"] == 1
 
-    def test_8_page_pdf(self, sample_pdf_8_pages):
-        info = get_booklet_info(sample_pdf_8_pages)
-        assert info["total_pages"] == 8
-        assert info["blanks_added"] == 0
-        assert info["padded_total"] == 8
-        assert info["num_sheets"] == 2
+        booklet = info["booklets"][0]
+        assert booklet["blanks_added"] == 3
+        assert booklet["padded_total"] == 8
+        assert booklet["num_sheets"] == 2
 
-    def test_12_page_pdf(self, sample_pdf_12_pages):
+    def test_single_booklet_12_pages(self, sample_pdf_12_pages):
         info = get_booklet_info(sample_pdf_12_pages)
         assert info["total_pages"] == 12
-        assert info["blanks_added"] == 0
-        assert info["padded_total"] == 12
-        assert info["num_sheets"] == 3
+        assert info["num_booklets"] == 1
+
+        booklet = info["booklets"][0]
+        assert booklet["blanks_added"] == 0
+        assert booklet["padded_total"] == 12
+        assert booklet["num_sheets"] == 3
+
+    def test_multi_booklet_12_pages_1_sheet_each(self, sample_pdf_12_pages):
+        # 12 pages, 1 sheet per booklet (4 pages) = 3 booklets
+        info = get_booklet_info(sample_pdf_12_pages, sheets_per_booklet=1)
+        assert info["total_pages"] == 12
+        assert info["num_booklets"] == 3
+        assert info["sheets_per_booklet"] == 1
+
+        assert info["booklets"][0]["start_page"] == 1
+        assert info["booklets"][0]["end_page"] == 4
+        assert info["booklets"][0]["num_sheets"] == 1
+
+        assert info["booklets"][1]["start_page"] == 5
+        assert info["booklets"][1]["end_page"] == 8
+
+        assert info["booklets"][2]["start_page"] == 9
+        assert info["booklets"][2]["end_page"] == 12
+
+    def test_multi_booklet_with_padding(self, sample_pdf_5_pages):
+        # 5 pages, 1 sheet per booklet (4 pages) = 2 booklets
+        # Booklet 1: pages 1-4 (no padding)
+        # Booklet 2: page 5 (needs 3 blank pages)
+        info = get_booklet_info(sample_pdf_5_pages, sheets_per_booklet=1)
+        assert info["num_booklets"] == 2
+
+        assert info["booklets"][0]["pages_in_booklet"] == 4
+        assert info["booklets"][0]["blanks_added"] == 0
+
+        assert info["booklets"][1]["pages_in_booklet"] == 1
+        assert info["booklets"][1]["blanks_added"] == 3
 
 
 class TestCreateBooklet:
@@ -222,3 +256,52 @@ class TestGetSheetPageNumbers:
         assert front_right == 5
         assert back_left == 6
         assert back_right == 7
+
+
+class TestCreateBooklets:
+    """Tests for create_booklets (multi-booklet mode)."""
+
+    def test_creates_correct_number_of_booklets(self, sample_pdf_12_pages):
+        # 12 pages, 1 sheet per booklet (4 pages) = 3 booklets
+        booklets = create_booklets(sample_pdf_12_pages, sheets_per_booklet=1)
+        assert len(booklets) == 3
+
+    def test_each_booklet_has_correct_pages(self, sample_pdf_12_pages):
+        # 12 pages, 1 sheet per booklet = 3 booklets of 4 pages each
+        booklets = create_booklets(sample_pdf_12_pages, sheets_per_booklet=1)
+
+        for booklet_bytes in booklets:
+            reader = PdfReader(io.BytesIO(booklet_bytes))
+            assert len(reader.pages) == 4
+
+    def test_last_booklet_padded_correctly(self, sample_pdf_5_pages):
+        # 5 pages, 1 sheet per booklet = 2 booklets
+        # Booklet 1: 4 pages, Booklet 2: 1 page + 3 blank = 4 pages
+        booklets = create_booklets(sample_pdf_5_pages, sheets_per_booklet=1)
+        assert len(booklets) == 2
+
+        reader1 = PdfReader(io.BytesIO(booklets[0]))
+        assert len(reader1.pages) == 4
+
+        reader2 = PdfReader(io.BytesIO(booklets[1]))
+        assert len(reader2.pages) == 4
+
+    def test_2_sheets_per_booklet(self, sample_pdf_12_pages):
+        # 12 pages, 2 sheets per booklet (8 pages) = 2 booklets
+        # Booklet 1: 8 pages, Booklet 2: 4 pages
+        booklets = create_booklets(sample_pdf_12_pages, sheets_per_booklet=2)
+        assert len(booklets) == 2
+
+        reader1 = PdfReader(io.BytesIO(booklets[0]))
+        assert len(reader1.pages) == 8
+
+        reader2 = PdfReader(io.BytesIO(booklets[1]))
+        assert len(reader2.pages) == 4
+
+    def test_single_booklet_when_enough_sheets(self, sample_pdf_4_pages):
+        # 4 pages, 10 sheets per booklet = 1 booklet
+        booklets = create_booklets(sample_pdf_4_pages, sheets_per_booklet=10)
+        assert len(booklets) == 1
+
+        reader = PdfReader(io.BytesIO(booklets[0]))
+        assert len(reader.pages) == 4
